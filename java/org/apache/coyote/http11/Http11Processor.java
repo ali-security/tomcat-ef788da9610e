@@ -995,6 +995,12 @@ public class Http11Processor extends AbstractProcessor {
             request.scheme().setString("https");
         }
 
+        if (http09 && !request.method().equals("GET")) {
+            // Send 400, GET is the only allowed method for HTTP/0.9
+            response.setStatus(400);
+            setErrorState(ErrorState.CLOSE_CLEAN, null);
+        }
+
         MimeHeaders headers = request.getMimeHeaders();
 
         // Check connection header
