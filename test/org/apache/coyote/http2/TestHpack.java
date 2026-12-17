@@ -143,6 +143,52 @@ public class TestHpack {
     }
 
 
+    // https://bz.apache.org/bugzilla/show_bug.cgi?id=64830
+    @Test
+    public void testNoDataLeakAfterFailedDecode() throws Exception {
+        MimeHeaders headers = new MimeHeaders();
+        HpackDecoder decoder = new HpackDecoder();
+        decoder.setHeaderEmitter(new HeadersListener(headers));
+
+        // Literal Header Field without Indexing - New Name. The name is not
+        // Huffman encoded. The value is Huffman encoded and decodes to 'a'
+        // (00011) followed by invalid padding (000) that is not the EOS
+        // prefix. Decoding fails after 'a' has been decoded.
+        ByteBuffer invalid = ByteBuffer.wrap(new byte[] {
+                0x00, 0x01, 'x', (byte) 0x81, 0x18 });
+        try {
+            decoder.decode(invalid);
+            Assert.fail("Invalid Huffman encoded value was not rejected");
+        } catch (HpackException expected) {
+            // Expected
+        }
+
+        // Literal Header Field without Indexing - New Name. Neither the name
+        // nor the value is Huffman encoded. No data from the previous, failed
+        // decode may leak into this header.
+        ByteBuffer valid = ByteBuffer.wrap(new byte[] {
+                0x00, 0x01, 'y', 0x01, 'b' });
+        decoder.decode(valid);
+        Assert.assertNull(headers.getHeader("ay"));
+        Assert.assertEquals("b", headers.getHeader("y"));
+
+        // Repeat with a Huffman encoded name. 'y' is 1111010 which, padded
+        // with the EOS prefix, is 0xF5.
+        headers.recycle();
+        try {
+            decoder.decode(ByteBuffer.wrap(new byte[] {
+                    0x00, 0x01, 'x', (byte) 0x81, 0x18 }));
+            Assert.fail("Invalid Huffman encoded value was not rejected");
+        } catch (HpackException expected) {
+            // Expected
+        }
+        decoder.decode(ByteBuffer.wrap(new byte[] {
+                0x00, (byte) 0x81, (byte) 0xF5, 0x01, 'c' }));
+        Assert.assertNull(headers.getHeader("ay"));
+        Assert.assertEquals("c", headers.getHeader("y"));
+    }
+
+
     private void doTestHeaderValueBug60451(String filename) throws HpackException {
         String headerName = "Content-Disposition";
         String headerValue = "attachment;filename=\"" + filename + "\"";
