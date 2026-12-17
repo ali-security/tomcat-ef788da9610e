@@ -423,6 +423,53 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
         }
     }
 
+    @Test
+    public void testTrailerHeaderNameNotTokenThrowException() throws Exception {
+        doTestTrailerHeaderNameNotToken(false);
+    }
+
+    @Test
+    public void testTrailerHeaderNameNotTokenSwallowException() throws Exception {
+        doTestTrailerHeaderNameNotToken(true);
+    }
+
+    private void doTestTrailerHeaderNameNotToken(boolean swallowException) throws Exception {
+
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "servlet", new SwallowBodyServlet(swallowException));
+        ctx.addServletMappingDecoded("/", "servlet");
+
+        tomcat.start();
+
+        String[] request = new String[]{
+            "POST / HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: localhost" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Content-Type: application/x-www-form-urlencoded" + SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "3" + SimpleHttpClient.CRLF +
+            "a=0" + SimpleHttpClient.CRLF +
+            "4" + SimpleHttpClient.CRLF +
+            "&b=1" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            "x@trailer: Test" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF };
+
+        TrailerClient client = new TrailerClient(tomcat.getConnector().getLocalPort());
+        client.setRequest(request);
+
+        client.connect();
+        client.processRequest();
+        // Expected to fail because of invalid trailer header name
+        Assert.assertTrue(client.getResponseLine(), client.isResponse500());
+    }
+
     /*
      * Trailer header values are validated in the same way as standard header
      * values so control characters (other than HT) are rejected.
@@ -461,6 +508,63 @@ public class TestChunkedInputFilter extends TomcatBaseTest {
         client.processRequest();
         // Expected to fail because of invalid trailer header value
         Assert.assertTrue(client.getResponseLine(), client.isResponse500());
+    }
+
+    /*
+     * A trailer header that exceeds the trailer size limit must not result in
+     * the remainder of the request being processed as a new request (request
+     * smuggling) when the application swallows the resulting IOException.
+     */
+    @Test
+    public void testTrailerHeaderTooLargeSwallowExceptionNoSmuggling() throws Exception {
+
+        // Setup Tomcat instance
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "servlet", new SwallowBodyServlet(true));
+        ctx.addServletMappingDecoded("/", "servlet");
+
+        // Limit the size of the trailing headers
+        tomcat.getConnector().setProperty("maxTrailerSize", "64");
+
+        tomcat.start();
+
+        // Trailer header name and value fill the trailer buffer exactly so the
+        // limit is exceeded on the first byte of the smuggled request
+        StringBuilder trailerValue = new StringBuilder();
+        for (int i = 0; i < 63; i++) {
+            trailerValue.append('a');
+        }
+
+        String[] request = new String[]{
+            "POST / HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: localhost" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Content-Type: text/plain" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "3" + SimpleHttpClient.CRLF +
+            "a=0" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            "x:" + trailerValue.toString() +
+            "GET /smuggled HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: localhost" + SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF };
+
+        TrailerClient client = new TrailerClient(tomcat.getConnector().getLocalPort());
+        client.setRequest(request);
+
+        client.connect();
+        // Reads until the server closes the connection
+        client.processRequest();
+        // Expected to fail because the trailer header is too large
+        Assert.assertTrue(client.getResponseLine(), client.isResponse500());
+        // The connection must have been closed after the failed request rather
+        // than the rest of the trailer being processed as a second request
+        Assert.assertFalse(client.getResponseBody(), client.getResponseBody().contains("HTTP/1.1"));
     }
 
     private static class SwallowBodyServlet extends HttpServlet {
