@@ -121,8 +121,10 @@ public class FormAuthenticator
 
     /**
      * Authenticate the user making this request, based on the specified
-     * login configuration.  Return <code>true</code> if any specified
-     * constraint has been satisfied, or <code>false</code> if we have
+     * login configuration.  Return {@code PASSED} if any specified
+     * constraint has been satisfied, {@code PASSED_CONSTRAINTS_NEED_REFRESH}
+     * if the restored original request uses a different HTTP method (so the
+     * security constraints must be re-evaluated) or {@code FAILED} if we have
      * created a response challenge already.
      *
      * @param request Request we are processing
@@ -131,7 +133,8 @@ public class FormAuthenticator
      * @exception IOException if an input/output error occurs
      */
     @Override
-    protected boolean doAuthenticate(Request request, HttpServletResponse response)
+    protected AuthenticationResult doAuthenticateExtended(Request request,
+            HttpServletResponse response)
             throws IOException {
 
         // References to objects we will need later
@@ -157,7 +160,7 @@ public class FormAuthenticator
                 if (principal != null) {
                     register(request, response, principal, HttpServletRequest.FORM_AUTH, username, password);
                     if (!matchRequest(request)) {
-                        return true;
+                        return AuthenticationResult.PASSED;
                     }
                 }
                 if (log.isDebugEnabled()) {
@@ -175,24 +178,34 @@ public class FormAuthenticator
                           + session.getIdInternal()
                           + "'");
             }
+            String currentMethod = request.getMethod();
             if (restoreRequest(request, session)) {
                 if (log.isDebugEnabled()) {
                     log.debug("Proceed to restored request");
                 }
-                return true;
+                if (currentMethod == null || !currentMethod.equals(request.getMethod())) {
+                    /*
+                     * The restored request uses a different HTTP method to the
+                     * current request. The security constraints were evaluated for
+                     * the current method so they need to be re-evaluated for the
+                     * restored method.
+                     */
+                    return AuthenticationResult.PASSED_CONSTRAINTS_NEED_REFRESH;
+                }
+                return AuthenticationResult.PASSED;
             } else {
                 if (log.isDebugEnabled()) {
                     log.debug("Restore of original request failed");
                 }
                 response.sendError(HttpServletResponse.SC_BAD_REQUEST);
-                return false;
+                return AuthenticationResult.FAILED;
             }
         }
 
         // This check has to be after the previous check for a matching request
         // because that matching request may also include a cached Principal.
         if (checkForCachedAuthentication(request, response, true)) {
-            return true;
+            return AuthenticationResult.PASSED;
         }
 
         // Acquire references to objects we will need to evaluate
@@ -219,7 +232,7 @@ public class FormAuthenticator
                     location.append(request.getQueryString());
                 }
                 response.sendRedirect(response.encodeRedirectURL(location.toString()));
-                return false;
+                return AuthenticationResult.FAILED;
             }
 
             session = request.getSessionInternal(true);
@@ -232,10 +245,10 @@ public class FormAuthenticator
                 log.debug("Request body too big to save during authentication");
                 response.sendError(HttpServletResponse.SC_FORBIDDEN,
                         sm.getString("authenticator.requestBodyTooBig"));
-                return false;
+                return AuthenticationResult.FAILED;
             }
             forwardToLoginPage(request, response, config);
-            return false;
+            return AuthenticationResult.FAILED;
         }
 
         // Yes -- Acknowledge the request, validate the specified credentials
@@ -253,7 +266,7 @@ public class FormAuthenticator
         principal = realm.authenticate(username, password);
         if (principal == null) {
             forwardToErrorPage(request, response, config);
-            return false;
+            return AuthenticationResult.FAILED;
         }
 
         if (log.isDebugEnabled()) {
@@ -283,7 +296,7 @@ public class FormAuthenticator
                         Constants.FORM_REQUEST_NOTE, saved);
                 response.sendRedirect(response.encodeRedirectURL(uri));
             }
-            return false;
+            return AuthenticationResult.FAILED;
         }
 
         register(request, response, principal, HttpServletRequest.FORM_AUTH, username, password);
@@ -322,8 +335,16 @@ public class FormAuthenticator
                         HttpServletResponse.SC_FOUND);
             }
         }
-        return false;
+        return AuthenticationResult.FAILED;
 
+    }
+
+
+    @Override
+    protected boolean doAuthenticate(Request request, HttpServletResponse response)
+            throws IOException {
+        // This method should never be called
+        throw new UnsupportedOperationException();
     }
 
 
