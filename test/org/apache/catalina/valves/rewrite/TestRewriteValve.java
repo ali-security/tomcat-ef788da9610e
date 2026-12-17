@@ -21,7 +21,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashMap;
@@ -38,6 +37,7 @@ import org.apache.catalina.startup.TesterServlet;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.buf.UDecoder;
 
 import javax.servlet.http.HttpServletResponse;
 
@@ -769,6 +769,25 @@ public class TestRewriteValve extends TomcatBaseTest {
 
 
     @Test
+    public void testEncodedUriPlus() throws Exception {
+        doTestRewriteWithEncoding("a+b");
+    }
+
+
+    @Test
+    public void testPlusDoesNotBypassRule() throws Exception {
+        /*
+         * CVE-2026-59083. The [F] rule protects "/c/secret file". A literal '+'
+         * in the path is not a space. If the rewritten URL were decoded as a
+         * form (URLDecoder), "/c/secret+file", which the [F] rule does not
+         * match, would become "/c/secret file" and be served.
+         */
+        doTestRewriteWithPathInfo("RewriteRule ^/b/(.*)$ /c/$1\n" + "RewriteRule ^/c/secret\\sfile$ - [F]",
+                "/b/secret%20file", "/b/secret+file", "/c/secret+file", "/secret+file");
+    }
+
+
+    @Test
     public void testPathParameterInRewriteProduction() throws Exception {
         Tomcat tomcat = getTomcatInstance();
 
@@ -796,6 +815,46 @@ public class TestRewriteValve extends TomcatBaseTest {
         String body = res.toString();
         Assert.assertTrue(body, body.contains("REQUEST-URI: /target/aaa"));
         Assert.assertTrue(body, body.contains("PATH-INFO: /aaa"));
+    }
+
+
+    private void doTestRewriteWithPathInfo(String config, String forbiddenRequest, String request,
+            String expectedURI, String expectedPathInfo) throws Exception {
+
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        RewriteValve rewriteValve = new RewriteValve();
+        ctx.getPipeline().addValve(rewriteValve);
+
+        rewriteValve.setConfiguration(config);
+
+        Tomcat.addServlet(ctx, "snoop", new SnoopServlet());
+        ctx.addServletMappingDecoded("/c/*", "snoop");
+
+        tomcat.start();
+
+        ByteChunk res;
+        int rc;
+        if (forbiddenRequest != null) {
+            // Control. Confirm the rule blocks the request without the
+            // special character
+            res = new ByteChunk();
+            rc = getUrl("http://localhost:" + getPort() + forbiddenRequest, res, null);
+            Assert.assertEquals(HttpServletResponse.SC_FORBIDDEN, rc);
+        }
+
+        res = new ByteChunk();
+        rc = getUrl("http://localhost:" + getPort() + request, res, null);
+        res.setCharset(StandardCharsets.UTF_8);
+        String body = res.toString();
+        Assert.assertEquals(body, HttpServletResponse.SC_OK, rc);
+        RequestDescriptor requestDesc = SnoopResult.parse(body);
+        // Check the path info first. It shows which resource was reached.
+        Assert.assertEquals(expectedPathInfo, requestDesc.getRequestInfo("REQUEST-PATH-INFO"));
+        Assert.assertEquals(expectedURI, requestDesc.getRequestInfo("REQUEST-URI"));
     }
 
 
@@ -829,7 +888,7 @@ public class TestRewriteValve extends TomcatBaseTest {
         String body = res.toString();
         Assert.assertTrue(body, body.contains("REQUEST-URI: /target/" + expectedSegment));
         Assert.assertTrue(body, body.contains("PATH-INFO: /" +
-                URLDecoder.decode(expectedSegment, "UTF-8")));
+                UDecoder.URLDecode(expectedSegment, StandardCharsets.UTF_8)));
         Assert.assertTrue(body, body.contains("REQUEST-QUERY-STRING: " + expectedQueryString));
     }
 
