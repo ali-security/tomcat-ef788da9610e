@@ -173,6 +173,25 @@ public class TestParameters {
         Assert.assertEquals("value4", values[3]);
     }
 
+    /*
+     * CVE-2023-28709: a parameter rejected for exceeding the limit must not be
+     * counted, so size() never goes over the limit.
+     */
+    @Test
+    public void testAddParametersLimitCount() {
+        Parameters p = new Parameters();
+        p.setLimit(2);
+        p.addParameter("foo1", "value1");
+        p.addParameter("foo2", "value2");
+        try {
+            p.addParameter("foo3", "value3");
+            Assert.fail("Limit not enforced");
+        } catch (IllegalStateException expected) {
+            // Expected
+        }
+        Assert.assertEquals(2, p.size());
+    }
+
     @Test
     public void testAddParametersLimit() {
         Parameters p = new Parameters();
