@@ -78,6 +78,16 @@ public class TestFileStore extends LoggingBaseTest {
     }
 
 
+    /*
+     * CVE-2021-25329: the storage directory check must not be bypassed by a
+     * directory that shares the storage directory name as a prefix.
+     */
+    @Test
+    public void testLoadPathTraversalSharedPrefix() throws Exception {
+        doTestLoadPathTraversal("store-evil");
+    }
+
+
     private void doTestLoadPathTraversal(String evilDirName) throws Exception {
         File evilDir = new File(getTemporaryDirectory(), evilDirName);
         File storeDir = new File(getTemporaryDirectory(), "store");
@@ -102,6 +112,12 @@ public class TestFileStore extends LoggingBaseTest {
     }
 
 
+    @Test
+    public void testRemovePathTraversalSharedPrefix() throws Exception {
+        doTestRemovePathTraversal("store-evil");
+    }
+
+
     private void doTestRemovePathTraversal(String evilDirName) throws Exception {
         File evilDir = new File(getTemporaryDirectory(), evilDirName);
         File storeDir = new File(getTemporaryDirectory(), "store");
@@ -120,6 +136,12 @@ public class TestFileStore extends LoggingBaseTest {
     @Test
     public void testSavePathTraversal() throws Exception {
         doTestSavePathTraversal("evil");
+    }
+
+
+    @Test
+    public void testSavePathTraversalSharedPrefix() throws Exception {
+        doTestSavePathTraversal("store-evil");
     }
 
 
